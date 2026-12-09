@@ -1,8 +1,12 @@
-const assert = require('node:assert/strict')
-
+const assert           = require('node:assert/strict')
+const { createHash }   = require('node:crypto')
 const { describe, it } = require('node:test')
 
-const { Token, tokenLifetimeMs, TokenUse } = require('../cjs/token')
+const conversion                 = require('@itrocks/data-to-object')
+const storage                    = require('@itrocks/storage')
+const { User }                   = require('@itrocks/user')
+const { Forgot }                 = require('../cjs/forgot')
+const { Token, tokenLifetimeMs } = require('../cjs/token')
 
 describe('password reset token', () => {
 	it('stores only a fingerprint with a one-hour lifetime', () => {
@@ -16,12 +20,61 @@ describe('password reset token', () => {
 		assert.doesNotMatch(JSON.stringify(token), /raw-recovery-secret/)
 	})
 
-	it('creates a stable unique consumption key without the raw token', () => {
-		const now       = new Date('2026-09-12T10:30:00Z')
-		const tokenHash = Token.hash('raw-recovery-secret')
-		const use       = new TokenUse(tokenHash, now)
+	it('does not recognise fingerprints that can have a legacy consumption record', () => {
+		const secret = 'raw-recovery-secret'
 
-		assert.equal(use.tokenHash, tokenHash)
-		assert.equal(use.usedAt, now.toISOString())
+		assert.notEqual(Token.hash(secret), createHash('sha256').update(secret).digest('hex'))
+	})
+
+	it('only lets the request that deletes the token save a new password', async ({ mock }) => {
+		const secret     = 'raw-recovery-secret'
+		const token      = Object.assign(new Token({ id: 42 }, secret), { id: 1 })
+		const usersReady = Promise.withResolvers()
+		let   userReads  = 0
+		let   saved      = 0
+		let   available  = true
+
+		mock.method(conversion, 'dataToObject', async (user, data) => Object.assign(user, data))
+		mock.method(storage, 'dataSource', () => ({
+			search: async () => [],
+			searchOne: async (type, criteria) => {
+				assert.equal(type, Token)
+				assert.deepEqual(criteria, { tokenHash: token.tokenHash })
+				return available ? token : undefined
+			},
+			read: async () => {
+				if ((++ userReads) === 2) {
+					usersReady.resolve()
+				}
+				await usersReady.promise
+				return Object.assign(new User(), { id: 42 })
+			},
+			deleteIfPresent: async (type, id) => {
+				assert.equal(type, Token)
+				assert.equal(id, token.id)
+				if (!available) return false
+				available = false
+				return true
+			},
+			save: async user => {
+				assert.equal(user.id, 42)
+				assert.equal(user.password, 'a new password')
+				saved ++
+			}
+		}))
+		const action = new Forgot()
+		mock.method(action, 'htmlTemplateResponse', (_object, _request, template, status = 200) =>
+			({ template, status })
+		)
+		const request = {
+			type:    User,
+			request: { data: { password: 'a new password', token: secret } }
+		}
+
+		const responses = await Promise.all([action.html(request), action.html(request)])
+
+		assert.deepEqual(responses.map(response => response.status).sort(), [200, 422])
+		assert.equal(saved, 1)
+		assert.equal((await action.html(request)).status, 422)
 	})
 })

@@ -12,11 +12,8 @@ import { randomBytes }     from 'node:crypto'
 import { readFile }        from 'node:fs/promises'
 import { createTransport } from 'nodemailer'
 import { Token }           from './token'
-import { tokenLifetimeMs } from './token'
-import { TokenUse }        from './token'
 
-export { Token }    from './token'
-export { TokenUse } from './token'
+export { Token } from './token'
 
 type Dependencies = {
 	beforePasswordChanged: (user: User) => Promise<void>
@@ -56,10 +53,6 @@ export class Forgot<T extends User = User> extends Action<T>
 		for (const oldToken of await dao.search(Token, { expiresAt: lessOrEqual(now.toISOString()) })) {
 			await dao.delete(oldToken, 'tokenHash')
 		}
-		const usesBefore = new Date(now.getTime() - tokenLifetimeMs)
-		for (const oldUse of await dao.search(TokenUse, { usedAt: lessOrEqual(usesBefore.toISOString()) })) {
-			await dao.delete(oldUse, 'tokenHash')
-		}
 
 		const requestToken = (typeof request.request.data.token === 'string')
 			? request.request.data.token
@@ -70,16 +63,19 @@ export class Forgot<T extends User = User> extends Action<T>
 				const password  = request.request.data.password
 				const tokenUser = await dao.read(userType, token.userKey).catch(() => undefined)
 				if (tokenUser && (typeof password === 'string') && password.length && (password.length <= 1024)) {
+					let consumed: boolean
 					try {
-						await dao.save(new TokenUse(token.tokenHash, now))
+						consumed = await dao.deleteIfPresent(Token, token.id)
 					}
 					catch {
+						consumed = false
+					}
+					if (!consumed) {
 						return this.htmlTemplateResponse(tokenUser, request, __dirname + '/forgot-error.html', 422)
 					}
 					await depends.beforePasswordChanged(tokenUser)
 					await dataToObject(tokenUser, { password })
 					await dao.save(tokenUser)
-					await dao.delete(token, 'tokenHash')
 					await depends.passwordChanged(tokenUser)
 					return this.htmlTemplateResponse(tokenUser, request, __dirname + '/forgot-done.html')
 				}

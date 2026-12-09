@@ -12,6 +12,8 @@ Forgot password management for @itrocks/user, including form, token generation, 
 
 - Node.js 24 or newer.
 - An application using [`@itrocks/user`](https://github.com/itrocks-ts/user).
+- A data source that implements [`deleteIfPresent`](https://github.com/itrocks-ts/storage#deleteifpresent),
+  such as `@itrocks/mysql` 0.10 or later.
 - An SMTP server configured through the shared `smtp` application configuration.
 
 ## Installation
@@ -49,10 +51,9 @@ For a matching account, the action:
 1. creates a random one-hour token;
 2. stores only its SHA-256 fingerprint;
 3. sends the raw token once in an SMTP email;
-4. accepts one password reset before deleting the token.
+4. deletes the token atomically before accepting the password reset.
 
-Concurrent reset attempts are serialized by a unique persisted consumption
-record. Only one attempt can change the password.
+When reset attempts run concurrently, only the attempt that deletes the token can change the password.
 
 ## API
 

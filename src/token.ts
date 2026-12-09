@@ -26,24 +26,8 @@ export class Token
 
 	static hash(token: string): string
 	{
-		return createHash('sha256').update(token).digest('hex')
-	}
-
-}
-
-@Store('password_reset_use')
-export class TokenUse
-{
-
-	@Unique()
-	tokenHash = ''
-
-	usedAt = ''
-
-	constructor(tokenHash = '', now = new Date())
-	{
-		this.tokenHash = tokenHash
-		this.usedAt    = now.toISOString()
+		// Previous tokens can still have a consumption record in the old store.
+		return createHash('sha256').update('itrocks:password-reset:' + token).digest('hex')
 	}
 
 }
