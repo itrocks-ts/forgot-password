@@ -4,6 +4,7 @@ import { config }          from '@itrocks/config'
 import { HtmlResponse }    from '@itrocks/core-responses'
 import { dataToObject }    from '@itrocks/data-to-object'
 import { lessOrEqual }     from '@itrocks/sql-functions'
+import type { DataSource } from '@itrocks/storage'
 import { dataSource }      from '@itrocks/storage'
 import { lang, tr }        from '@itrocks/translate'
 import { User }            from '@itrocks/user'
@@ -22,6 +23,11 @@ type Dependencies = {
 	resetUrl:              (request: Request<User>, secret: string) => string
 }
 
+interface TokenDataSource extends DataSource
+{
+	withTableLock?(type: typeof Token, task: () => Promise<boolean>): Promise<boolean>
+}
+
 const dependencyScope = globalThis as typeof globalThis & {
 	itrocksForgotPasswordDependencies?: Dependencies
 }
@@ -31,6 +37,19 @@ const depends: Dependencies = dependencyScope.itrocksForgotPasswordDependencies 
 	mayRecover:            () => true,
 	passwordChanged:       async () => undefined,
 	resetUrl:              (request, secret) => request.request.url + '?token=' + secret
+}
+
+async function consumeToken(dao: TokenDataSource, tokenHash: string): Promise<boolean>
+{
+	if (!dao.withTableLock) return false
+
+	return dao.withTableLock(Token, async () => {
+		const token = await dao.searchOne(Token, { tokenHash })
+		if (!token || !(Date.parse(token.expiresAt) > Date.now())) return false
+
+		await dao.delete(token)
+		return true
+	})
 }
 
 export function forgotPasswordDependsOn(dependencies: Partial<Dependencies>)
@@ -63,13 +82,7 @@ export class Forgot<T extends User = User> extends Action<T>
 				const password  = request.request.data.password
 				const tokenUser = await dao.read(userType, token.userKey).catch(() => undefined)
 				if (tokenUser && (typeof password === 'string') && password.length && (password.length <= 1024)) {
-					let consumed: boolean
-					try {
-						consumed = await dao.deleteIfPresent(Token, token.id)
-					}
-					catch {
-						consumed = false
-					}
+					const consumed = await consumeToken(dao, token.tokenHash).catch(() => false)
 					if (!consumed) {
 						return this.htmlTemplateResponse(tokenUser, request, __dirname + '/forgot-error.html', 422)
 					}

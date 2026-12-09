@@ -33,6 +33,8 @@ describe('password reset token', () => {
 		let   userReads  = 0
 		let   saved      = 0
 		let   available  = true
+		let   deletions  = 0
+		let   lock       = Promise.resolve()
 
 		mock.method(conversion, 'dataToObject', async (user, data) => Object.assign(user, data))
 		mock.method(storage, 'dataSource', () => ({
@@ -49,17 +51,21 @@ describe('password reset token', () => {
 				await usersReady.promise
 				return Object.assign(new User(), { id: 42 })
 			},
-			deleteIfPresent: async (type, id) => {
-				assert.equal(type, Token)
-				assert.equal(id, token.id)
-				if (!available) return false
+			delete: async current => {
+				assert.equal(current, token)
 				available = false
-				return true
+				deletions ++
 			},
 			save: async user => {
 				assert.equal(user.id, 42)
 				assert.equal(user.password, 'a new password')
 				saved ++
+			},
+			withTableLock: (type, task) => {
+				assert.equal(type, Token)
+				const result = lock.then(task)
+				lock = result.then(() => undefined, () => undefined)
+				return result
 			}
 		}))
 		const action = new Forgot()
@@ -74,6 +80,7 @@ describe('password reset token', () => {
 		const responses = await Promise.all([action.html(request), action.html(request)])
 
 		assert.deepEqual(responses.map(response => response.status).sort(), [200, 422])
+		assert.equal(deletions, 1)
 		assert.equal(saved, 1)
 		assert.equal((await action.html(request)).status, 422)
 	})
